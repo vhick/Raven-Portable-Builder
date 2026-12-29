@@ -204,7 +204,8 @@ internal sealed class RegistryTraceGuard
     internal static int SelfTest()
     {
         string key = @"Software\RavenRegistryTest_" + Guid.NewGuid().ToString("N");
-        string app = @"C:\Portable\RavenPortable\App\Raven\Raven.exe";
+        // Use an absolute path on the test host so it matches the launcher path after normalisation.
+        string app = Path.Combine(Path.GetTempPath(), "RavenPortable", "App", "Raven", "Raven.exe");
         string path = Path.Combine(Path.GetTempPath(), "RavenRegistryTest_" + Guid.NewGuid().ToString("N"), "registry.log");
         try
         {

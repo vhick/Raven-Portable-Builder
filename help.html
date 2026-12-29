@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raven Portable | Getting started</title>
+  <style>
+    body { color: #182941; background: #f3f6fc; margin: 0; font: 1rem/1.6 "Segoe UI", sans-serif; }
+    main { max-width: 44rem; margin: 2rem auto; padding: 1.5rem 2rem; background: white; border-top: .35rem solid #2458aa; }
+    h1, h2 { line-height: 1.2; } h2 { margin-top: 1.6em; font-size: 1.2rem; }
+    a { color: #164891; } code { overflow-wrap: anywhere; }
+    aside { border-left: .25rem solid #bc771d; padding: .8rem 1rem; background: #fff6e5; }
+    footer { border-top: 1px solid #d6e0ed; padding-top: 1rem; margin-top: 2rem; font-size: .92rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Raven Portable</h1>
+  <p>Windows x64 &middot; Independent portable build of <a href="https://github.com/mjishnu/Raven">Raven by mjishnu</a></p>
+  <h2>Start Raven</h2>
+  <p>Keep the complete folder together on a writable drive. Close other copies of Raven, then open <strong>RavenPortable.exe</strong> beside this page. Opening the program inside App directly skips profile redirection.</p>
+  <aside>Apps installed or updated through Raven change this Windows computer. Removing Raven Portable leaves those apps installed.</aside>
+  <h2>Keep your profile</h2>
+  <p>The launcher stores settings and downloads in <code>Data\LocalAppData\Raven</code>. It creates a temporary Windows directory link at <code>%LOCALAPPDATA%\Raven</code> while Raven runs. Finish all downloads and close Raven before disconnecting the drive.</p>
+  <p>If that location already holds a local profile or another link, the launcher stops to protect it. Leave existing files in place. Close all Raven processes and check <code>Data\TraceGuard</code> for logs.</p>
+  <h2>Upgrade safely</h2>
+  <p>Close Raven and its updater and back up <code>Data</code>. Run one new portable installer into the same RavenPortable folder, or replace App, Other, help.html and RavenPortable.exe from a fresh ZIP. Keep the existing Data folder. Avoid the client’s built-in self-update.</p>
+  <footer>
+    <a href="https://github.com/vhick/Raven-Portable-Builder/issues">Portable builder support</a> &middot;
+    <a href="https://github.com/mjishnu/Raven/issues">Raven issues</a> &middot;
+    <a href="Other/RAVEN-APACHE-2-LICENSE.txt">Raven licence</a> &middot;
+    <a href="Other/LICENSE-BUILDER.txt">Builder licence</a>
+  </footer>
+</main>
+</body>
+</html>

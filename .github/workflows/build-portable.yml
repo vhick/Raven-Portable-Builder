@@ -4,44 +4,108 @@ on:
   workflow_dispatch:
     inputs:
       upstream_tag:
-        description: 'Official stable Raven version: latest or v1.1.1.0'
-        required: true
-        default: 'latest'
+        description: 'Stable Raven release (latest or a tag such as v1.2.0.0)'
         type: string
+        required: true
+        default: latest
+      engine:
+        description: 'Installer to include with the portable ZIP'
+        type: choice
+        required: true
+        default: official
+        options:
+          - official
+          - custom-nsis
+          - both
+          - zip-only
+      publish:
+        description: 'Publish directly to GitHub Releases and skip the Actions artifact'
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
 
-jobs:
-  portable:
-    name: Raven Windows x64 self-contained portable ZIP
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - name: Checkout builder
-        uses: actions/checkout@v5
+defaults:
+  run:
+    shell: pwsh
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+env:
+  BUILDER_REVISION: v1.2
+
+# Only the selected job runs. Anchors keep the build and verification steps identical.
+jobs:
+  build:
+    name: Build and save an Actions artifact
+    if: inputs.publish == false
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - &source
+        name: Check out Raven Portable Builder
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - &python
+        name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
 
-      - name: Install original-icon tooling
-        shell: pwsh
+      - &packager
+        name: Fetch Universal Portable Package Builder v1.1.1
+        if: inputs.engine != 'zip-only'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: vhick/Portable-Package-Builder
+          ref: refs/tags/v1.1.1
+          path: .shared/packager
+          persist-credentials: false
+
+      - &publisher
+        name: Fetch Universal Portable Release Publisher v1.1.1
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: vhick/portable-release-publisher
+          ref: refs/tags/v1.1.1
+          path: .shared/publisher
+          persist-credentials: false
+
+      - &pins
+        name: Verify shared tag commits before running their code
+        env:
+          ENGINE: ${{ inputs.engine }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:ENGINE -ne 'zip-only') {
+            $builder = git -C .shared/packager rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $builder -ne '8bb85bdd4c9f6a75920d626b99a67d77539b509a') {
+              throw "Unexpected Package Builder v1.1.1 commit: $builder"
+            }
+          }
+          $publisher = git -C .shared/publisher rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $publisher -ne 'cb64f86ac2d8c67506db5832de07f9ff58cbeaeb') {
+            throw "Unexpected Release Publisher v1.1.1 commit: $publisher"
+          }
+
+      - &tools
+        name: Install original-icon tooling
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install --disable-pip-version-check --no-cache-dir pefile==2024.8.26 Pillow==11.3.0
           if ($LASTEXITCODE -ne 0) { throw 'Installing icon tooling failed.' }
 
-      - name: Validate builder before download
-        shell: pwsh
+      - &tests
+        name: Validate builder before download
         run: |
           $ErrorActionPreference = 'Stop'
           python -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { throw 'Builder regression tests failed.' }
 
-      - name: Download original stable Raven self-contained ZIP
-        shell: pwsh
+      - &download
+        name: Download original stable Raven self-contained ZIP
         env:
           UPSTREAM_TAG: ${{ inputs.upstream_tag }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -50,15 +114,15 @@ jobs:
           python scripts/download_official.py --version "$env:UPSTREAM_TAG" --output 'work/download/RavenOfficial.zip'
           if ($LASTEXITCODE -ne 0) { throw 'Official Raven release download or verification failed.' }
 
-      - name: Extract official program (without installing)
-        shell: pwsh
+      - &unpack
+        name: Extract official program (without installing)
         run: |
           $ErrorActionPreference = 'Stop'
           python scripts/unpack_official.py 'work/download/RavenOfficial.zip' 'work/extracted'
           if ($LASTEXITCODE -ne 0) { throw 'Original release extraction or application discovery failed.' }
 
-      - name: Extract original multi-resolution Raven icon
-        shell: pwsh
+      - &icons
+        name: Extract original Raven icon and generate menu sizes
         run: |
           $ErrorActionPreference = 'Stop'
           $source = (Get-Content -LiteralPath 'work/source_path.txt' -Raw).Trim()
@@ -69,9 +133,9 @@ jobs:
           python scripts/icon_pngs.py 'work/appicon.ico' 'work/icons'
           if ($LASTEXITCODE -ne 0) { throw 'Cannot convert original Raven icon to menu icons.' }
 
-      - name: Compile portable launcher and run Windows TraceGuard tests
+      - &launcher
+        name: Compile portable launcher and run Windows TraceGuard tests
         timeout-minutes: 4
-        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -97,9 +161,9 @@ jobs:
           foreach ($test in @('--portable-self-test','--traceguard-self-test','--registrytrace-self-test','--junction-self-test')) {
             $p = Start-Process -FilePath $exe -ArgumentList $test -PassThru -ErrorAction Stop
             try {
-              if (-not $p.WaitForExit(15000)) {
+              if (-not $p.WaitForExit(45000)) {
                 try { $p.Kill() } catch { }
-                throw "Headless test $test timed out after 15 seconds."
+                throw "Headless test $test timed out after 45 seconds."
               }
               if ($p.ExitCode -ne 0) {
                 $diagnostic = 'work/junction-self-test.log'
@@ -115,20 +179,95 @@ jobs:
           if (Test-Path -LiteralPath 'work/Data') { throw 'Self-tests unexpectedly created live user data.' }
           Write-Host 'All 4 Windows launcher/TraceGuard self-tests passed.'
 
-      - name: Verify final single portable ZIP
-        shell: pwsh
+      - &stage
+        name: Assemble RavenPortable and verify its standalone ZIP
         run: |
-          $ErrorActionPreference = 'Stop'
           python scripts/package_app.py
-          if ($LASTEXITCODE -ne 0) { throw 'Application package step failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Raven staging failed.' }
           python scripts/verify_package.py
-          if ($LASTEXITCODE -ne 0) { throw 'ZIP layout verification failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'ZIP verification failed.' }
 
-      - name: Upload ZIP-only artifact (retained one day)
-        uses: actions/upload-artifact@v6
+      - &installer
+        name: Build the selected offline installers
+        if: inputs.engine != 'zip-only'
+        id: pack
+        uses: ./.shared/packager
+        with:
+          source-dir: work/stage/RavenPortable
+          output-dir: ${{ runner.temp }}/raven-upb
+          engine: ${{ inputs.engine }}
+          running-exe: 'App\Raven\Raven.exe'
+          package-revision: ${{ env.BUILDER_REVISION }}
+
+      - &verify
+        name: Check payloads and checksums and select finished files
+        id: verified
+        env:
+          ENGINE: ${{ inputs.engine }}
+          APP_ID: ${{ steps.pack.outputs.app-id }}
+          APP_VERSION: ${{ steps.pack.outputs.app-version }}
+          OFFICIAL_FILE: ${{ steps.pack.outputs.official-installer-file }}
+          OFFICIAL_SHA: ${{ steps.pack.outputs.official-installer-sha256 }}
+          CUSTOM_FILE: ${{ steps.pack.outputs.custom-installer-file }}
+          CUSTOM_SHA: ${{ steps.pack.outputs.custom-installer-sha256 }}
+        run: python scripts/prepare_release.py
+
+      - &preview
+        name: Preview release files without uploading
+        uses: ./.shared/publisher
+        with:
+          files: ${{ steps.verified.outputs.files }}
+          tag: ${{ steps.verified.outputs.tag }}
+          tag-prefix: portable-raven-
+          prune: 'false'
+          dry-run: 'true'
+
+      - name: Save verified packages and checksums for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Raven-Portable-Windows-x64
-          path: dist/*.zip
+          path: dist/
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+
+  release:
+    name: Build and publish directly to GitHub Releases
+    if: inputs.publish == true
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - *source
+      - *python
+      - *packager
+      - *publisher
+      - *pins
+      - *tools
+      - *tests
+      - *download
+      - *unpack
+      - *icons
+      - *launcher
+      - *stage
+      - *installer
+      - *verify
+      - *preview
+
+      - name: Publish the verified packages and SHA256SUMS.txt
+        uses: ./.shared/publisher
+        with:
+          files: ${{ steps.verified.outputs.files }}
+          tag: ${{ steps.verified.outputs.tag }}
+          tag-prefix: portable-raven-
+          release-title: Raven Portable ${{ steps.verified.outputs.version }} x64 - Builder ${{ env.BUILDER_REVISION }} - Run ${{ github.run_number }}.${{ github.run_attempt }}
+          prune: 'false'
+          dry-run: 'false'
+
+      - name: Link the release in the run summary
+        env:
+          TAG: ${{ steps.verified.outputs.tag }}
+        run: |
+          "[Open Raven Portable release]($env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG)" |
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8

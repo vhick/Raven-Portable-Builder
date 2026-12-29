@@ -1,39 +1,43 @@
-"""Assemble one top-level RavenPortable ZIP; ZIP-only, Data preserved on upgrade."""
+"""Stage a clean installer source and a standalone ZIP from the same Raven build."""
 import json
 from pathlib import Path
 import shutil
 import zipfile
 
-ROOT=Path(__file__).resolve().parents[1]
-WORK=ROOT/'work'
-DIST=ROOT/'dist'
-STAGE=WORK/'stage'/'RavenPortable'
+from download_official import stable_version
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIRS = ('Data/LocalAppData/Raven', 'Data/Temp', 'Data/TraceGuard')
 
 
 def build(root=ROOT):
-    root=Path(root)
-    work=root/'work'
-    stage=work/'stage'/'RavenPortable'
-    source=Path((work/'source_path.txt').read_text(encoding='utf-8').strip())
-    if not source.is_dir() or not any(p.name.lower() == 'raven.exe' for p in source.iterdir() if p.is_file()): raise ValueError('Missing official Raven.exe source folder')
-    launcher=work/'RavenPortable.exe'
-    icon=work/'appicon.ico'
-    if not launcher.is_file() or not icon.is_file(): raise ValueError('Missing compiled launcher / original upstream icon')
-    if stage.parent.exists(): shutil.rmtree(stage.parent)
-    (stage/'App').mkdir(parents=True)
-    shutil.copytree(source,stage/'App'/'Raven')
-    for exe in (stage/'App'/'Raven').iterdir():
-        if exe.is_file() and exe.name.lower() == 'raven.exe' and exe.name != 'Raven.exe':
-            exe.rename(exe.with_name('Raven.exe'))
-    shutil.copy2(launcher, stage/'RavenPortable.exe')
-    info=stage/'App'/'AppInfo'
+    root = Path(root)
+    work = root / 'work'
+    stage = work / 'stage' / 'RavenPortable'
+    source = Path((work / 'source_path.txt').read_text(encoding='utf-8').strip())
+    release = work / 'download' / 'source.json'
+    tag = json.loads(release.read_text(encoding='utf-8'))['tag']
+    version = stable_version(tag)
+    binaries = [p for p in source.iterdir() if p.is_file() and p.name.lower() == 'raven.exe']
+    if len(binaries) != 1:
+        raise ValueError('Expected one official Raven.exe in the source folder')
+    if stage.exists():
+        raise FileExistsError('Use a clean work directory to avoid mixing app versions')
+    stage.mkdir(parents=True)
+    app = stage / 'App' / 'Raven'
+    shutil.copytree(source, app)
+    if binaries[0].name != 'Raven.exe':
+        (app / binaries[0].name).rename(app / 'Raven.exe')
+    shutil.copy2(work / 'RavenPortable.exe', stage)
+    # The official 3.9.26 installer requires an HTML page beside the launcher.
+    shutil.copy2(root / 'help.html', stage)
+    info = stage / 'App' / 'AppInfo'
     info.mkdir()
-    shutil.copy2(icon, info/'appicon.ico')
-    shutil.copy2(icon, info/'appicon_1.ico')
-    shutil.copy2(icon, info/'appicon_2.ico')
-    for size in (16,32,128):
-        shutil.copy2(work/'icons'/f'appicon_{size}.png', info/f'appicon_{size}.png')
-    (info/'appinfo.ini').write_text('''[Format]
+    for name in ('appicon.ico', 'appicon_1.ico', 'appicon_2.ico'):
+        shutil.copy2(work / 'appicon.ico', info / name)
+    for size in (16, 32, 128):
+        shutil.copy2(work / 'icons' / f'appicon_{size}.png', info)
+    (info / 'appinfo.ini').write_text(f'''[Format]
 Type=PortableApps.comFormat
 Version=3.8
 
@@ -53,32 +57,36 @@ Freeware=true
 CommercialUse=true
 
 [Version]
-PackageVersion=1.0.0.0
-DisplayVersion=Portable Builder 1.1
+PackageVersion={version}
+DisplayVersion={version}
 
 [Control]
 Icons=1
 Start=RavenPortable.exe
-''',encoding='utf-8')
-    for directory in ('Data/LocalAppData/Raven','Data/Temp','Data/TraceGuard'):
-        (stage/directory).mkdir(parents=True,exist_ok=True)
-        (stage/directory/'.keep').write_text('',encoding='utf-8')
-    other=stage/'Other'
-    other.mkdir()
-    shutil.copy2(root/'Other'/'Manage-RavenJunction.ps1', other/'Manage-RavenJunction.ps1')
-    shutil.copy2(root/'README.md',other/'BUILDER-README.txt')
-    upstream_license=work/'download'/'UPSTREAM-LICENSE.txt'
-    if upstream_license.exists(): shutil.copy2(upstream_license,other/'RAVEN-APACHE-2-LICENSE.txt')
-    source_json=work/'download'/'source.json'
-    if source_json.exists(): shutil.copy2(source_json,other/'upstream-source.json')
-    dist=root/'dist'
+''', encoding='utf-8')
+
+    other = stage / 'Other'
+    (other / 'Source').mkdir(parents=True)
+    shutil.copy2(root / 'Other' / 'Manage-RavenJunction.ps1', other)
+    shutil.copy2(root / 'Other' / 'Source' / 'installer.ini', other / 'Source')
+    shutil.copy2(root / 'README.md', other / 'BUILDER-README.txt')
+    shutil.copy2(root / 'LICENSE-BUILDER.txt', other)
+    shutil.copy2(work / 'download' / 'UPSTREAM-LICENSE.txt', other / 'RAVEN-APACHE-2-LICENSE.txt')
+    shutil.copy2(release, other / 'upstream-source.json')
+
+    dist = root / 'dist'
     dist.mkdir(exist_ok=True)
-    source_info=json.loads(source_json.read_text(encoding='utf-8')) if source_json.exists() else {'tag':'test'}
-    output=dist/f"RavenPortable-{source_info['tag']}-Windows-x64.zip"
-    with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=True) as z:
+    output = dist / f'RavenPortable-{tag}-Windows-x64.zip'
+    with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for item in sorted(stage.rglob('*')):
-            if item.is_file(): z.write(item, item.relative_to(stage.parent).as_posix())
-    print('Created',output,'bytes',output.stat().st_size)
+            if item.is_file():
+                archive.write(item, item.relative_to(stage.parent).as_posix())
+        # Preserve the v1.1 ZIP layout without ever staging a user profile for NSIS.
+        for directory in DATA_DIRS:
+            archive.writestr(f'RavenPortable/{directory}/.keep', b'')
+    print('Created', output, 'bytes', output.stat().st_size)
     return output
 
-if __name__=='__main__': build()
+
+if __name__ == '__main__':
+    build()

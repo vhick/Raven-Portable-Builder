@@ -1,4 +1,5 @@
-import importlib.util
+import sys
+from unittest import mock
 import json
 import pathlib
 import shutil
@@ -9,16 +10,33 @@ import zipfile
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
-def load(name):
-    spec=importlib.util.spec_from_file_location(name,ROOT/'scripts'/f'{name}.py')
-    mod=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+sys.path.insert(0, str(ROOT / 'scripts'))
+import download_official as download
+import unpack_official as unpack
+import package_app as package
+import verify_package as verify
+import prepare_release as release
 
-download=load('download_official')
-unpack=load('unpack_official')
-package=load('package_app')
-verify=load('verify_package')
+
+def fixture(r):
+    app=r/'work'/'source'/'somefolder'; app.mkdir(parents=True)
+    (app/'raven.exe').write_bytes(b'MZ--sample')
+    (app/'file1.dat').write_bytes(b'data')
+    (app/'file2.dat').write_bytes(b'data2')
+    (app/'file3.dat').write_bytes(b'data3')
+    (r/'work'/'source_path.txt').write_text(str(app),encoding='utf-8')
+    (r/'work'/'RavenPortable.exe').write_bytes(b'MZ--launcher')
+    (r/'work'/'appicon.ico').write_bytes(b'\x00\x00\x01\x00')
+    (r/'work'/'icons').mkdir()
+    for size in (16,32,128): (r/'work'/'icons'/f'appicon_{size}.png').write_bytes(b'\x89PNG')
+    shutil.copytree(ROOT/'Other',r/'Other')
+    for name in ('LICENSE-BUILDER.txt', 'help.html'):
+        shutil.copy2(ROOT / name, r / name)
+    (r/'README.md').write_text('test')
+    (r/'work'/'download').mkdir()
+    (r/'work'/'download'/'source.json').write_text(json.dumps({'tag':'v1.1.1.0'}))
+    (r/'work'/'download'/'UPSTREAM-LICENSE.txt').write_text('Apache License Version 2.0')
+
 
 class BuilderTests(unittest.TestCase):
     def test_01_latest_tag_endpoint(self):
@@ -68,22 +86,7 @@ class BuilderTests(unittest.TestCase):
     def test_10_full_simulated_package(self):
         with tempfile.TemporaryDirectory() as temp:
             r=pathlib.Path(temp)
-            app=r/'work'/'source'/'somefolder'; app.mkdir(parents=True)
-            (app/'raven.exe').write_bytes(b'MZ--sample')
-            (app/'file1.dat').write_bytes(b'data')
-            (app/'file2.dat').write_bytes(b'data2')
-            (app/'file3.dat').write_bytes(b'data3')
-            (r/'work'/'source_path.txt').write_text(str(app),encoding='utf-8')
-            (r/'work'/'RavenPortable.exe').write_bytes(b'MZ--launcher')
-            (r/'work'/'appicon.ico').write_bytes(b'\x00\x00\x01\x00')
-            (r/'work'/'icons').mkdir()
-            for size in (16,32,128): (r/'work'/'icons'/f'appicon_{size}.png').write_bytes(b'\x89PNG')
-            (r/'Other').mkdir()
-            shutil.copy2(ROOT/'Other'/'Manage-RavenJunction.ps1',r/'Other'/'Manage-RavenJunction.ps1')
-            (r/'README.md').write_text('test')
-            (r/'work'/'download').mkdir()
-            (r/'work'/'download'/'source.json').write_text(json.dumps({'tag':'v1.1.1.0'}))
-            (r/'work'/'download'/'UPSTREAM-LICENSE.txt').write_text('Apache License Version 2.0')
+            fixture(r)
             output=package.build(r)
             verify.verify(output)
             with zipfile.ZipFile(output) as z:
@@ -115,7 +118,18 @@ class BuilderTests(unittest.TestCase):
         self.assertIn('workflow_dispatch:',s)
         self.assertNotIn('schedule:',s)
         self.assertIn('retention-days: 1',s)
-        self.assertIn('upload-artifact@v6',s)
+        build, publish = s.split('\n  release:\n')
+        self.assertIn('actions/upload-artifact@',build)
+        self.assertIn('if: inputs.publish == false',build)
+        self.assertIn('if: inputs.publish == true',publish)
+        self.assertNotIn('contents: write',build)
+        self.assertIn('contents: write',publish)
+        self.assertNotIn('upload-artifact',publish)
+        self.assertNotIn('download-artifact',s)
+        self.assertIn("dry-run: 'true'",build)
+        self.assertIn("dry-run: 'false'",publish)
+        self.assertEqual(s.count("prune: 'false'"),2)
+        self.assertLess(publish.index('*preview'), publish.index("dry-run: 'false'"))
         self.assertIn('registrytrace-self-test',s)
         self.assertIn('junction-self-test',s)
     def test_16_junction_fixture_is_staged_before_test(self):
@@ -134,4 +148,129 @@ class BuilderTests(unittest.TestCase):
         self.assertIn('RT_ICON',s)
         self.assertIn('No extractable original icon group',s)
 
-if __name__=='__main__': unittest.main()
+    def test_18_tag_commits_and_action_inputs(self):
+        workflow = (ROOT / '.github/workflows/build-portable.yml').read_text()
+        self.assertEqual(workflow.count('ref: refs/tags/v1.1.1'), 2)
+        for repo, path, sha in (
+            ('Portable-Package-Builder', 'packager', '8bb85bdd4c9f6a75920d626b99a67d77539b509a'),
+            ('portable-release-publisher', 'publisher', 'cb64f86ac2d8c67506db5832de07f9ff58cbeaeb'),
+        ):
+            self.assertIn('repository: vhick/' + repo, workflow)
+            self.assertLess(workflow.index(sha), workflow.index('uses: ./.shared/' + path))
+        self.assertIn('source-dir: work/stage/RavenPortable', workflow)
+        self.assertEqual(workflow.count('files: ${{ steps.verified.outputs.files }}'), 2)
+
+    def test_19_download_response_must_be_stable_and_match_request(self):
+        import io
+        for tag, options in [('v1.2.0.0', {'draft': True}), ('v1.2.0.0', {'prerelease': True}),
+                             ('v1.2.0.0\nfiles=x', {}), ('v1.1.1.0', {}), ('latest', {})]:
+            response = io.BytesIO(json.dumps(dict(tag_name=tag, **options)).encode())
+            with self.subTest(tag=tag, options=options), mock.patch.object(
+                    download.urllib.request, 'urlopen', return_value=response) as api:
+                with self.assertRaisesRegex(ValueError, 'stable|different release'):
+                    download.download_asset('v1.2.0.0', 'unused.zip')
+                api.assert_called_once()
+
+    def test_20_live_asset_naming(self):
+        other = ['raven_cert.zip', 'Raven-v1.2.0.0-win-arm64-self-contained.zip',
+                 'Raven-v1.2.0.0-win-x86-self-contained.zip', 'Raven-v1.2.0.0-win-x64.zip']
+        correct = 'Raven-v1.2.0.0-win-x64-self-contained.zip'
+        assets = [{'name': n} for n in other + [correct]]
+        self.assertEqual(download.select_asset({'assets': assets})['name'], correct)
+        with self.assertRaises(ValueError):
+            download.select_asset({'assets': assets + [assets[-1]]})
+
+
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = pathlib.Path(temp.name)
+        fixture(self.root)
+        self.output = package.build(self.root)
+        self.stage = self.root / 'work/stage/RavenPortable'
+        self.env = dict(ENGINE='zip-only', BUILDER_REVISION='v1.2', GITHUB_RUN_ID='313',
+                        GITHUB_RUN_ATTEMPT='2', APP_ID='RavenPortable', APP_VERSION='1.1.1.0',
+                        RUNNER_TEMP=str(self.root / 'temp'))
+
+    def test_clean_stage_and_correct_version(self):
+        self.assertFalse((self.stage / 'Data').exists())
+        self.assertIn('RavenPortable.exe', (self.stage / 'help.html').read_text(encoding='utf-8'))
+        ini = (self.stage / 'App/AppInfo/appinfo.ini').read_text()
+        self.assertIn('PackageVersion=1.1.1.0', ini)
+        self.assertIn('DisplayVersion=1.1.1.0', ini)
+        self.assertIn('AppID=RavenPortable\n', ini)
+        self.assertIn('CloseEXE=Raven.exe', (self.stage / 'Other/Source/installer.ini').read_text())
+        with self.assertRaises(FileExistsError):
+            package.build(self.root)
+
+    def test_new_profile_file_is_rejected(self):
+        with zipfile.ZipFile(self.output, 'a') as z:
+            z.writestr('RavenPortable/Data/LocalAppData/Raven/settings.json', '{}')
+        with self.assertRaisesRegex(ValueError, 'user data'):
+            verify.verify(self.output)
+
+    def test_zip_only_manifest(self):
+        result, sums = release.prepare(self.root, self.env)
+        self.assertEqual(result['files'], 'dist/' + self.output.name)
+        self.assertEqual(result['tag'], 'portable-raven-v1.1.1.0-builder-v1.2-313-2')
+        self.assertEqual(sums, f'{release.sha256(self.output)}  {self.output.name}\n')
+        self.assertEqual((self.root / 'dist/SHA256SUMS.txt').read_bytes(), sums.encode())
+
+    def add_installer(self, engine):
+        prefix = 'OFFICIAL' if engine == 'official' else 'CUSTOM'
+        path = self.root / 'temp/raven-upb' / f'RavenPortable_1.1.1.0_{engine}-v1.2.paf.exe'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'MZ-test-' + engine.encode())
+        self.env[prefix + '_FILE'] = str(path)
+        self.env[prefix + '_SHA'] = release.sha256(path)
+        return path
+
+    def test_both_engines_and_exact_manifest(self):
+        self.env['ENGINE'] = 'both'
+        files = [self.add_installer(k) for k in ('custom-nsis', 'official')]
+        (files[0].parent / 'unexpected.zip').write_bytes(b'unrelated')
+        with mock.patch.object(release, 'inspect_installer') as check:
+            result, sums = release.prepare(self.root, self.env)
+            self.assertEqual(check.call_count, 2)
+        names = {p.name for p in files + [self.output]}
+        self.assertEqual(set(result['files'].split(';')), {'dist/' + name for name in names})
+        self.assertEqual({p.name for p in (self.root/'dist').iterdir()}, names | {'SHA256SUMS.txt'})
+        self.assertEqual(len(sums.splitlines()), 3)
+
+    def test_reject_corrupt_installer(self):
+        self.env['ENGINE'] = 'official'
+        self.add_installer('official').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            release.prepare(self.root, self.env)
+
+    def test_reject_wrong_version_or_stale_file(self):
+        self.env.update(ENGINE='custom-nsis', APP_VERSION='1.0.0.0')
+        with self.assertRaisesRegex(ValueError, 'identity or version'):
+            release.prepare(self.root, self.env)
+        self.env['ENGINE'] = 'zip-only'
+        (self.root/'dist/stale.paf.exe').write_bytes(b'old')
+        with self.assertRaisesRegex(ValueError, 'only the current'):
+            release.prepare(self.root, self.env)
+
+    def test_extract_layouts_and_helper_integrity(self):
+        for engine in ('official', 'custom-nsis'):
+            testdir = self.root / engine
+            payload = testdir if engine == 'official' else testdir / '.__UPB_Stage'
+            shutil.copytree(self.stage, payload)
+            if engine == 'custom-nsis':
+                (payload / 'help.html').unlink()
+            release.check_payload(self.stage, testdir, engine)
+            data = payload / 'Data'
+            data.mkdir()
+            (data / 'profile.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'unexpected user Data'):
+                release.check_payload(self.stage, testdir, engine)
+            (data / 'profile.json').unlink()
+            (payload / 'Other/Manage-RavenJunction.ps1').write_text('changed')
+            with self.assertRaisesRegex(ValueError, 'changed installer content'):
+                release.check_payload(self.stage, testdir, engine)
+
+
+if __name__ == '__main__':
+    unittest.main()

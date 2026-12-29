@@ -1,80 +1,66 @@
-# Raven Portable Builder v1.1
+# Raven Portable Builder v1.2
 
-**Official Raven by mjishnu:** https://github.com/mjishnu/Raven  
-**Custom Windows launcher:** standalone ZIP, not affiliated with Raven's developers.
+Build a Windows x64 portable copy of [Raven by mjishnu](https://github.com/mjishnu/Raven) from a published, stable, self-contained release. The workflow keeps the Raven v1.1 builder's C# launcher, original icon, junction helper, TraceGuard checks and `RavenPortable` AppID. It also produces offline installers through the shared package builder. This is an independent project.
 
-This manually triggered GitHub Actions workflow downloads the **official stable Windows x64 self-contained Raven release**, extracts its original program files and high-resolution icon, creates `RavenPortable.exe`, and distributes one Windows portable ZIP with an `App`, `Data`, `Other` layout compatible with the PortableApps.com Menu.
+## Update an existing repository
 
-## Easy GitHub build instructions
+1. In GitHub Desktop, select **Raven-Portable-Builder**. Fetch and pull the current branch. Save any local edits first.
+2. Extract the builder ZIP into the repository root and merge the folders. Replace matching files. Keep the existing `.git` directory.
+3. Make sure `.github/workflows/build-portable.yml`, `help.html`, `Other/Source/installer.ini` and `scripts/prepare_release.py` appear in the working tree. Copying the workflow alone will fail.
+4. Review the changes, commit and push to the default branch. Start a **new** run from **Actions → Build Raven Portable (Manual) → Run workflow**. Rerunning an old job uses its old commit.
 
-1. Create a NEW GitHub repository named `Raven-Portable-Builder`.
-2. Extract this builder ZIP on your computer.
-3. Upload every extracted file and folder to your new repository, **including `.github/workflows/build-portable.yml`**. Do not upload the ZIP itself as the only file.
-4. Commit your changes to `main`.
-5. In GitHub, click **Actions → Build Raven Portable (Manual) → Run workflow**.
-6. Keep `upstream_tag=latest` to use the current stable release, or specify a stable tag such as `v1.1.1.0`.
-7. After the build completes, download the **Raven-Portable-Windows-x64** artifact.
-8. Open that artifact's ZIP, then extract `RavenPortable-v...-Windows-x64.zip` to a writable folder or portable drive. Open `RavenPortable\RavenPortable.exe`.
+## Choose the output
 
-## Portable layout
+For the first run, leave **upstream_tag** at `latest`, **engine** at `official`, and **publish** unchecked. To reproduce a specific stable version, enter a full tag such as `v1.2.0.0`. Every choice includes a standalone ZIP and `SHA256SUMS.txt`.
 
-```
-RavenPortable/
-├── RavenPortable.exe                 # Original-icon custom launcher
-├── App/
-│   ├── Raven/                         # Official self-contained Raven binaries
-│   └── AppInfo/                       # PortableApps.com metadata and original icon
-├── Data/
-│   ├── LocalAppData/Raven/            # Preferences, Raven logs, downloads, download history
-│   ├── Temp/                         # Temporary files for the Raven process
-│   └── TraceGuard/                   # Local diagnostics and ownership marker
-└── Other/
-    ├── Manage-RavenJunction.ps1      # Creates/removes temporary Raven data junction
-    └── ...
-```
+| Engine | Additional output |
+| --- | --- |
+| `official` (default) | One offline .paf.exe compiled from the PortableApps.com Installer 3.9.26 source template |
+| `custom-nsis` | One independent NSIS .paf.exe with its own upgrade and rollback logic |
+| `both` | Two separate .paf.exe files for comparison |
+| `zip-only` | No installer. Uses the original standalone ZIP layout |
 
-**The final app package is a ZIP, never a `.paf.exe` installer.** GitHub artifact retention is one day. Future builder runs fetch the latest published *stable* release by default.
+The engine names describe the installer technology. Raven Portable remains an unofficial package. Use **one** package per installation. Both installers contain the same Raven program, launcher and profile helper. The custom NSIS engine installs only the launcher, App and Other. The official engine and ZIP include a root help page.
 
-## Why Raven requires a different portability technique
+| Publish | Delivery |
+| --- | --- |
+| Unchecked (default) | Read-only job. Download **Raven-Portable-Windows-x64** under the run's **Artifacts** within one day. Extract this outer archive to reach the packages. |
+| Checked | One job builds, verifies, previews and publishes directly to [GitHub Releases](https://github.com/vhick/Raven-Portable-Builder/releases). There is no intermediate Actions artifact. Only this job requests `contents: write`. |
 
-Raven's current source uses `Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)` and writes under `%LOCALAPPDATA%\Raven` (including `ApplicationData\LocalSettings.json`, `Downloads.json`, and downloaded packages). This is a Windows Known Folder, and changing environment variables alone does not reliably redirect it.
+Publishing requires a repository that allows the workflow token to write releases and create tags. No personal token is configured. Every release tag includes the upstream version, builder revision, workflow run ID and attempt. A fresh run creates a separate release even for the same Raven version. Automatic deletion of older releases is disabled.
 
-To redirect Raven without altering the official EXE, the launcher temporarily creates a **directory junction** from `%LOCALAPPDATA%\Raven` to `Data\LocalAppData\Raven`. That makes Raven store its ordinary files on your portable drive. The launcher removes **only its own verified junction** after Raven has exited; your data stays under `Data`.
+Use the run summary for hashes. From PowerShell in the download directory, run `Get-FileHash -Algorithm SHA256 -Path *.zip,*.paf.exe` and compare the downloaded package with its line in `SHA256SUMS.txt`.
 
-It never deletes an existing `%LOCALAPPDATA%\Raven` folder or someone else's junction. If installed Raven already uses that folder, portable Raven **refuses to start**, rather than accidentally mixing installed and portable profiles. A temporary junction must not be removed while Raven is running.
+## Install or upgrade
 
-**Crash recovery:** If the portable launcher is interrupted, the junction might remain. On the next launch, if there is no other `Raven.exe` process, the launcher uses the recorded owner marker under `Data\TraceGuard` to verify and remove its own previous junction, then recreates a fresh one. Junction targets are not assumed to have fixed IDs or fixed drive letters. If ownership cannot be proven, the launcher does not modify the host folder.
+- For a new copy, extract the whole application ZIP to a writable drive or run one .paf.exe installer. Open **RavenPortable.exe** in the resulting folder. Starting `App\Raven\Raven.exe` directly skips the portable launcher.
+- For an existing v1.1 profile, close Raven, its updater and the portable launcher, then **back up Data**. Choose the existing `RavenPortable` directory in the installer. For a manual ZIP upgrade, unpack separately, replace `App`, `Other`, `RavenPortable.exe` and `help.html`, and leave your existing `Data` directory in place.
+- The standalone ZIP contains only empty placeholders under Data. The installer source excludes Data entirely. The launcher creates any missing profile directories on first use. Avoid Raven's client self-update. Build a new portable package instead.
+- Let downloads and installations finish before unplugging or moving the drive. If Raven remembers an old absolute download location, select the new location after moving.
 
-## TraceGuard behavior
+## How profile protection works
 
-- Filesystem: before/after snapshots of Raven-specific Roaming and Local AppData folders, with safe cleanup of newly created **empty** non-reparse directories only. Data-bearing folders are preserved.
-- Windows Registry: snapshots of `HKCU\Software\Raven`. New path-linked string values and newly created empty keys are cleaned cautiously, while existing keys/values are preserved. HKLM, file associations, Windows app registrations, and other shared changes are audit-only.
-- Logs: `Data\TraceGuard\junction.log`, `last-run.log`, `registry.log`.
-- A Raven instance found before launch blocks the operation. If an instance remains after the launched process exits, junction cleanup is postponed to protect active downloads.
-- No admin privileges are requested. The junction requires a writable `%LOCALAPPDATA%` and Windows PowerShell; a restrictive Windows policy may prevent it.
+The launcher temporarily links `%LOCALAPPDATA%\Raven` to `Data\LocalAppData\Raven` using a Windows directory junction. Windows PowerShell and a writable local profile are required. It refuses to replace an existing local Raven directory or an unrecognised link. If it stops, leave that folder intact, close all copies of Raven and review the logs under `Data\TraceGuard`.
 
-**Critical limitation:** Raven is an app **installer and updater**. When you deliberately install/update a Microsoft Store app through Raven, it changes the Windows computer. Those app installation files, registry entries, packages, services, dependencies, and Windows caches are **not** portable Raven data and **must not be removed by TraceGuard**. Likewise Windows system-level traces of Raven (recent items, Prefetch, event logs) may remain. This is a safer portable *client*, not a Windows sandbox or a tool that reverses installations.
+After Raven exits, the launcher checks for other Raven processes and verifies ownership before removing its temporary link. An interrupted session may leave a junction. The next launch can recover it when ownership is established. The launcher also keeps temporary files under `Data\Temp` and checks Raven-specific files and registry entries for changes.
 
-## Moving and upgrading
+**Apps installed or updated through Raven change Windows.** Removing the portable client leaves those apps, dependencies and Windows records in place.
 
-- Close Raven Portable before moving or replacing files.
-- **Always preserve the existing `Data` folder.** Back it up before upgrades. Replace only `App`, `Other`, and `RavenPortable.exe` with versions from the newer package.
-- After moving to a new drive, the launcher recreates its junction against the current `Data` location. Previously stored **absolute download paths** in Raven's JSON may still reference your old drive letter; reselect/retry affected downloads if needed.
-- Avoid Raven's built-in self-update for the Raven client. Update the portable app by rerunning GitHub Actions and replacing only program files.
-- When Raven Portable is open, don't simultaneously run another Raven installation. Wait until downloads and installs finish and exit normally.
+## Shared components and checks
 
-## v1.1: Junction self-test repair (October 22, 2026)
+| Component | Tag | Expected commit |
+| --- | --- | --- |
+| [Portable Package Builder](https://github.com/vhick/Portable-Package-Builder/tree/v1.1.1) | v1.1.1 | `8bb85bdd4c9f6a75920d626b99a67d77539b509a` |
+| [Portable Release Publisher](https://github.com/vhick/portable-release-publisher/tree/v1.1.1) | v1.1.1 | `cb64f86ac2d8c67506db5832de07f9ff58cbeaeb` |
 
-The first v1.0 GitHub run downloaded/extracted Raven, extracted its icon, and compiled the launcher, but failed `--junction-self-test` (exit code 99). The test executable is compiled in `work/`, while its junction script was only in the repository's `Other/` folder. The workflow now **copies the real helper to `work/Other/` before testing**, matching the layout of the packaged app. The test also writes `work/junction-self-test.log` with its exact phase/error if it fails, and the workflow prints that diagnostic automatically. This does not modify the portable profile/data or weaken the conservative cleanup safeguards.
+The workflow checks out the exact tags and verifies their commits before running shared code. The ZIP-only path skips the packager. A mismatched tag stops the build. Review the tag history before changing any pin.
 
-Use **a new GitHub Actions run after committing v1.1** (not Re-run jobs on the old commit).
+The builder checks the release URL, size and GitHub SHA-256 digest when available, then extracts the Raven icon. Both PortableApps version fields come from the resolved Raven tag. Four Windows launcher self-tests cover paths, filesystem cleanup, registry handling and temporary junction ownership. The real helper is copied beside the test launcher before the junction test.
 
-## Validation
+The installer output directory is separate from `dist`. The workflow checks installer hashes, extracts packages with 7-Zip without launching them, and compares the Raven files with the staged originals. The publisher receives exact package paths. The shared publisher creates its own consolidated checksum file for releases. Logs, intermediate files and sidecar JSON stay out of releases.
 
-The builder contains portable-format and release-selection unit tests plus **four compiled Windows launcher self-tests**, including real temporary junction creation/removal and non-interference with an existing folder. The junction test creates only disposable paths under `%TEMP%` and does not install Raven.
+Run the local tests from the repository root with `python -m unittest discover -s tests -v` using Python 3.12. A Windows run is needed for the launcher self-tests. See [VALIDATION.md](VALIDATION.md) for the scope of local testing and a quick upgrade check.
 
-## Licenses and security
+## Credits
 
-Raven is an independent Apache-2.0 project by mjishnu. We download the developer's original binaries without rewriting them. The custom launcher and build scripts are MIT licensed. Original icon remains upstream artwork. No prebuilt `RavenPortable.exe` is distributed inside this builder ZIP; GitHub compiles the launcher with the official icon.
-
-Use only Microsoft Store apps that you are entitled to download/install. Windows app-installation permissions still apply.
+Raven and its icon belong to the upstream project. The workflow includes the upstream Apache 2.0 licence and the [MIT builder licence](LICENSE-BUILDER.txt) in each package. Use Raven only for software you are entitled to install.
